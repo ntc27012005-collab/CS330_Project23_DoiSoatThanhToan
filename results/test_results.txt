@@ -1,0 +1,14 @@
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-9.2.0, pluggy-1.7.0 -- /home/hatch/workspace/cs330-project23/.venv/bin/python
+cachedir: .pytest_cache
+rootdir: /home/hatch/workspace/cs330-project23/CS330_Project23_DoiSoatThanhToan
+collecting ... collected 6 items
+
+tests/test_reconcile.py::test_six_classes_hand_answer PASSED             [ 16%]
+tests/test_reconcile.py::test_identical_duplicate_removed_not_conflict PASSED [ 33%]
+tests/test_reconcile.py::test_conflict_priority_over_amount_and_status PASSED [ 50%]
+tests/test_reconcile.py::test_quarantine_invalid_rows PASSED             [ 66%]
+tests/test_reconcile.py::test_pending_missing_within_30_minutes PASSED   [ 83%]
+tests/test_reconcile.py::test_generator_counts_and_disjoint_issues PASSED [100%]
+
+============================== 6 passed in 36.30s ==============================

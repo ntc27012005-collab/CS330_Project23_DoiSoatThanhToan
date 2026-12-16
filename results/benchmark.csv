@@ -1,0 +1,16 @@
+config,size_label,n_transactions,repeat,runtime_s,records_per_s,raw_bytes,raw_files,shuffle_partitions,master,exceptions,spark_startup_s,machine
+reconcile_S,S,500000,1,60.683,8240,143757383,12,32,local[4],7476,13.25,x86_64 cpu=4 python=3.12.3
+reconcile_S,S,500000,2,36.521,13691,143757383,12,32,local[4],7476,13.25,x86_64 cpu=4 python=3.12.3
+reconcile_S,S,500000,3,31.103,16076,143757383,12,32,local[4],7476,13.25,x86_64 cpu=4 python=3.12.3
+reconcile_M,M,2500000,1,127.224,19650,718726964,52,32,local[4],37626,13.25,x86_64 cpu=4 python=3.12.3
+reconcile_M,M,2500000,2,121.195,20628,718726964,52,32,local[4],37626,13.25,x86_64 cpu=4 python=3.12.3
+reconcile_M,M,2500000,3,125.416,19934,718726964,52,32,local[4],37626,13.25,x86_64 cpu=4 python=3.12.3
+reconcile_L,L,5000000,1,249.143,20069,1437464757,102,32,local[4],75169,13.25,x86_64 cpu=4 python=3.12.3
+reconcile_L,L,5000000,2,246.6,20276,1437464757,102,32,local[4],75169,13.25,x86_64 cpu=4 python=3.12.3
+reconcile_L,L,5000000,3,240.231,20813,1437464757,102,32,local[4],75169,13.25,x86_64 cpu=4 python=3.12.3
+before_unpartitioned,L,67545,1,1.962,34431,297759894,68,32,local[4],976,13.25,x86_64 cpu=4 python=3.12.3
+before_unpartitioned,L,67545,2,1.199,56329,297759894,68,32,local[4],976,13.25,x86_64 cpu=4 python=3.12.3
+before_unpartitioned,L,67545,3,1.277,52896,297759894,68,32,local[4],976,13.25,x86_64 cpu=4 python=3.12.3
+after_partitioned_by_date,L,67545,1,0.455,148417,208194734,62,32,local[4],976,13.25,x86_64 cpu=4 python=3.12.3
+after_partitioned_by_date,L,67545,2,0.378,178741,208194734,62,32,local[4],976,13.25,x86_64 cpu=4 python=3.12.3
+after_partitioned_by_date,L,67545,3,0.415,162680,208194734,62,32,local[4],976,13.25,x86_64 cpu=4 python=3.12.3

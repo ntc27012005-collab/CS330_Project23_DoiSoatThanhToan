@@ -1,0 +1,7 @@
+Structured Streaming kiem chung tren du lieu mau 10.000 giao dich (switch 9.975 dong):
+- Lan 1 (--available-now, checkpoint moi): Stream rows=8388 total_txn=9966
+- Lan 2 (cung checkpoint, cung input): Stream rows=8388 total_txn=9966
+=> Chay lai khong nhan doi so lieu o sink nho checkpoint.
+- 9.966 < 9.972 dong switch hop le: mot so ban tin den muon vuot watermark 30 phut
+  bi loai khoi cua so stream (late dropped), dung chinh sach watermark da khai bao.
+  Doi soat batch cuoi ngay van xu ly du 10.000 giao dich.

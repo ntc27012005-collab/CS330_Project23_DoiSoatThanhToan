@@ -1,0 +1,5 @@
+pyspark==3.5.3
+numpy>=1.26
+pandas>=2.0
+streamlit>=1.36
+pytest>=8.0
