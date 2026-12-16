@@ -19,7 +19,7 @@ import time
 
 from pyspark.sql import functions as F
 
-from reconcile import build_spark, reconcile
+from reconcile import build_spark, reconcile, release
 
 
 def dir_stats(path: str) -> tuple[int, int]:
@@ -69,7 +69,7 @@ def main() -> int:
                                      F.col("count")).otherwise(0)).alias("exceptions"))
                    .first())
             elapsed = time.time() - start
-            out["result"].unpersist()
+            release(out)  # giải phóng cả DataFrame trung gian đã persist
             spark.catalog.clearCache()
             assert agg["total"] == n, (label, agg["total"], n)
             rows.append({"config": f"reconcile_{label}", "size_label": label,

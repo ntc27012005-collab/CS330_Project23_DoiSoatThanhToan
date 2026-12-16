@@ -118,6 +118,17 @@ def generate_batch(rng: np.random.Generator, start_idx: int, n: int,
             ledger_rows.append([bad_id, ev[j % n], ing_l[j % n], 200000,
                                 "CASH", "UNIT_02", "SUCCESS"])
 
+    n_null = int(round(n * cfg.get("null_rate", 0)))
+    for j in range(n_null):
+        null_id = f"NUL{start_idx + j:010d}"
+        if j % 2 == 0:  # ledger thiếu status (CSV trường rỗng -> NULL)
+            ledger_rows.append([null_id, ev[j % n], ing_l[j % n], 100000,
+                                CHANNELS[0], "UNIT_01", ""])
+        else:           # switch thiếu channel (JSON null)
+            switch_rows.append({"txn_id": null_id, "event_time": ev[j % n],
+                                "ingest_time": ing_s[j % n], "amount_vnd": 100000,
+                                "channel": None, "status": "SUCCESS"})
+
     expected = [(txn_id[i], ISSUES[issue[i]]) for i in range(n)]
     counts = {ISSUES[k]: int((issue == k).sum()) for k in range(len(ISSUES))}
     return ledger_rows, switch_rows, expected, counts
@@ -148,6 +159,8 @@ def main() -> int:
     ap.add_argument("--duplicate-conflict", type=float, default=0.005)
     ap.add_argument("--late-rate", type=float, default=0.02)
     ap.add_argument("--invalid-rate", type=float, default=0.001)
+    ap.add_argument("--null-rate", type=float, default=0.0,
+                    help="Tỷ lệ dòng tiêm thêm status/channel NULL để kiểm thử")
     args = ap.parse_args()
 
     start = datetime.strptime(args.start, "%Y-%m-%d").replace(tzinfo=timezone.utc)
@@ -155,9 +168,19 @@ def main() -> int:
     days = (end - start).days + 1
     if days <= 0 or args.n <= 0:
         print("Khoảng ngày hoặc n không hợp lệ", file=sys.stderr); return 2
+    if args.batch_size <= 0 or args.rate < 0:
+        print("batch-size phải > 0 và rate >= 0", file=sys.stderr); return 2
+    issue_rates = [args.missing_ledger, args.missing_switch, args.amount_mismatch,
+                   args.status_mismatch, args.duplicate_conflict]
+    if any(not 0 <= r <= 1 for r in issue_rates + [args.late_rate,
+                                                   args.invalid_rate,
+                                                   args.null_rate]):
+        print("Mọi tỷ lệ phải nằm trong [0, 1]", file=sys.stderr); return 2
+    if sum(issue_rates) >= 1:
+        print("Tổng tỷ lệ 5 nhóm lỗi phải < 1", file=sys.stderr); return 2
     cfg = {k: getattr(args, k) for k in
            ["missing_ledger", "missing_switch", "amount_mismatch", "status_mismatch",
-            "duplicate_conflict", "late_rate", "invalid_rate"]}
+            "duplicate_conflict", "late_rate", "invalid_rate", "null_rate"]}
 
     ledger_dir = os.path.join(args.output, "ledger")
     switch_dir = os.path.join(args.output, "switch")

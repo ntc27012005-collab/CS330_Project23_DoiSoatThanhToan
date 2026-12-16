@@ -9,8 +9,10 @@ echo == Cai thu vien ==
 python -m pip install -r requirements.txt
 if errorlevel 1 goto :err
 
-echo == Sinh du lieu mau 200000 giao dich ==
-python generator\generate_data.py --n 200000 --seed 42 --output data\raw --batch-size 100000
+set N=%1
+if "%N%"=="" set N=1000000
+echo == Sinh du lieu N=%N% giao dich (mac dinh 1000000, muc L: 5000000) ==
+python generator\generate_data.py --n %N% --seed 42 --output data\raw --batch-size 100000
 if errorlevel 1 goto :err
 
 echo == Doi soat bang Spark ==

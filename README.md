@@ -2,8 +2,9 @@
 
 Pipeline dữ liệu lớn đối soát giữa hệ ghi sổ nội bộ (**ledger**, CSV) và hệ
 chuyển mạch (**switch**, JSON) bằng **Apache Spark (PySpark DataFrame/Spark SQL)**,
-lưu trữ dạng **HDFS** (bố cục thư mục raw/clean/serving; chạy cụm thật bằng
-`docker-compose.yml` gồm HDFS 1 NameNode + 2 DataNode, Spark 1 master + 2 worker).
+lưu trữ trên **HDFS thật** (`hdfs://`, đã kiểm chứng pseudo-distributed
+1 NameNode + 1 DataNode — xem `results/hdfs_evidence.txt`; `docker-compose.yml`
+mở rộng 1 NameNode + 2 DataNode + Spark 1 master + 2 worker).
 Dữ liệu hoàn toàn mô phỏng VND, không chứa thông tin cá nhân hay tài khoản thật.
 
 ## Bài toán và chức năng
@@ -15,17 +16,17 @@ Dữ liệu hoàn toàn mô phỏng VND, không chứa thông tin cá nhân hay 
 | F03 | Thiếu tạm thời (PENDING, <30 phút từ bản tin đầu tiên) vs thiếu đã xác nhận (CONFIRMED) theo mốc `--as-of` | `src/reconcile.py: classify` |
 | F04 | Báo cáo theo ngày/kênh/đơn vị, tổng SUCCESS từng nguồn và chênh lệch, drill-down ngoại lệ | `src/reconcile.py: summaries` |
 | F05 | Dashboard ngoại lệ + kết quả cuối ngày, bộ lọc, trạng thái NEW/REVIEWED mô phỏng | `dashboard/app.py` (Streamlit) |
-| — | Giám sát gần thời gian thực: Structured Streaming, event-time, watermark 30 phút, checkpoint, cửa sổ 5 phút | `src/stream_replay.py` |
+| — | Đối soát gần thời gian thực hai nguồn: Structured Streaming, watermark 30 phút, checkpoint, kho trạng thái, PENDING cập nhật khi dữ liệu muộn tới | `src/stream_replay.py` |
 
 ## Cấu trúc thư mục
 
 ```
 generator/generate_data.py   Sinh dữ liệu mô phỏng (CLI: seed, n, start/end, output, batch-size, rate)
 src/reconcile.py             Pipeline Spark F01–F04 + đối chứng ground truth
-src/stream_replay.py         Structured Streaming (watermark + checkpoint)
+src/stream_replay.py         Streaming đối soát 2 nguồn (watermark + checkpoint + kho trạng thái)
 src/benchmark.py             Benchmark S/M/L 3 lần + tối ưu phân vùng Parquet
 dashboard/app.py             Dashboard Streamlit (F05)
-tests/test_reconcile.py      Kiểm thử đáp án tay + generator
+tests/                       14 test: đáp án tay, NULL/biên 30 phút, pipeline, dashboard, streaming 2 giai đoạn
 configs/config.yaml          Cấu hình cố định phiên bản/tỷ lệ lỗi
 data/sample/raw/             Dữ liệu mẫu 10.000 giao dịch + manifest + ground truth
 results/                     KPI, benchmark CSV, biểu đồ, kết quả test
@@ -40,14 +41,18 @@ scripts/CHAY-TREN-WINDOWS.bat Chạy trên Windows
 
 - Python 3.11/3.12, Java 17 (Spark 3.5.3), `pip install -r requirements.txt`
 - Windows cài Java: `winget install EclipseAdoptium.Temurin.17.JRE`
-- Không bắt buộc dịch vụ trả phí. Chạy 1 máy dùng `local[4]` (mô phỏng, ghi rõ
-  trong báo cáo — không tuyên bố đã chạy cụm phân tán).
+- Không bắt buộc dịch vụ trả phí. Spark chạy `local[4]` cho benchmark S/M/L;
+  HDFS đã chạy thật pseudo-distributed (1 NameNode + 1 DataNode, replication 1)
+  và đọc/ghi `hdfs://localhost:9000` — bằng chứng ở `results/hdfs_evidence.txt`.
+  Chưa tuyên bố hiệu năng cụm phân tán nhiều máy.
 
 ## Chạy nhanh
 
 ```bash
 pip install -r requirements.txt
 bash scripts/run_all.sh 1000000        # sinh 1 triệu giao dịch + đối soát + test
+# Windows: scripts\CHAY-TREN-WINDOWS.bat [N]  (mặc định N=1000000, mức L: 5000000)
+# Chạy đầy đủ mức L + benchmark S/M/L: bash scripts/run_benchmark.sh
 streamlit run dashboard/app.py -- --data data/serving/dashboard_data
 ```
 
@@ -63,9 +68,18 @@ python src/reconcile.py --raw data/raw --output data/serving \
   --as-of 2026-12-02T00:00:00Z \
   --ground-truth data/raw/ground_truth/expected_issue.csv
 
-# 3) Stream phát lại (checkpoint chống nhân đôi khi chạy lại)
-python src/stream_replay.py --input data/raw/switch \
-  --output data/stream_out --checkpoint data/checkpoint/stream --available-now
+# 3) Stream đối soát hai nguồn (PENDING -> cập nhật khi phía còn lại tới muộn)
+mkdir -p data/stream-in/ledger data/stream-in/switch
+cp data/raw/ledger/*.csv data/stream-in/ledger/
+cp data/raw/switch/*.json data/stream-in/switch/
+python src/stream_replay.py --ledger-input data/stream-in/ledger \
+  --switch-input data/stream-in/switch --output data/stream_out \
+  --checkpoint data/checkpoint/stream-reconcile --available-now
+
+# 3b) HDFS thật bằng Docker Compose (NameNode + 2 DataNode + Spark standalone)
+bash scripts/run_hdfs_demo.sh
+# Hoặc HDFS pseudo-distributed đã cài sẵn: đặt HDFS_NAMENODE=hdfs://localhost:9000
+# rồi dùng --raw hdfs://localhost:9000/cs330/raw --output hdfs://localhost:9000/cs330/serving
 
 # 4) Benchmark S/M/L + tối ưu
 python src/benchmark.py --sizes S=data-S/raw,M=data-M/raw,L=data-L/raw \
@@ -88,6 +102,8 @@ python -m pytest tests/ -q
 
 ## Kết quả kiểm chứng
 
-Xem `results/kpi.json`, `results/benchmark.csv`, `results/benchmark_summary.json`
-và chương benchmark/đối chứng trong báo cáo. Số liệu trong báo cáo lấy từ lần
-chạy thật trên máy mô phỏng `local[4]`, không phải số liệu sản xuất.
+Xem `results/kpi.json`, `results/benchmark.csv`, `results/benchmark_summary.json`,
+`results/hdfs_evidence.txt`, `results/stream_evidence.txt`,
+`results/test_results.txt` (14/14 test) và chương benchmark/đối chứng trong
+báo cáo. Benchmark S/M/L chạy thật trên `local[4]`; HDFS chạy thật
+pseudo-distributed 1 DataNode. Không phải số liệu sản xuất.

@@ -1,13 +1,14 @@
 # Cụm mô phỏng phân tán: HDFS (1 NameNode + 2 DataNode) + Spark standalone
 # (1 master + 2 worker) + Streamlit dashboard.
-# LƯU Ý TRUNG THỰC: bản nộp đã chạy và kiểm chứng ở chế độ local[4] trên 1 máy
-# (xem báo cáo, chương benchmark). File compose này là cấu hình triển khai cụm
-# theo yêu cầu đề; cần `docker compose up` trên máy có Docker để kiểm chứng cụm.
+# HDFS thật đã kiểm chứng pseudo-distributed (1 NameNode + 1 DataNode,
+# xem results/hdfs_evidence.txt). Compose này mở rộng lên 1 NameNode +
+# 2 DataNode + Spark standalone; chạy scripts/run_hdfs_demo.sh để demo
+# đọc/ghi hdfs://namenode:9000 trong mạng compose.
 services:
   namenode:
     image: apache/hadoop:3.4.1
     hostname: namenode
-    command: ["hdfs", "namenode"]
+    command: ["sh", "-c", "test -d /opt/hadoop/data/namenode/current || hdfs namenode -format -force -nonInteractive; hdfs namenode"]
     environment:
       - HADOOP_HOME=/opt/hadoop
     ports:
@@ -15,6 +16,8 @@ services:
       - "9000:9000"
     volumes:
       - namenode-data:/opt/hadoop/data/namenode
+      - ./configs/hadoop/core-site.xml:/opt/hadoop/etc/hadoop/core-site.xml:ro
+      - ./configs/hadoop/hdfs-site.xml:/opt/hadoop/etc/hadoop/hdfs-site.xml:ro
   datanode1:
     image: apache/hadoop:3.4.1
     hostname: datanode1
@@ -22,6 +25,8 @@ services:
     depends_on: [namenode]
     volumes:
       - datanode1-data:/opt/hadoop/data/datanode
+      - ./configs/hadoop/core-site.xml:/opt/hadoop/etc/hadoop/core-site.xml:ro
+      - ./configs/hadoop/hdfs-site.xml:/opt/hadoop/etc/hadoop/hdfs-site.xml:ro
   datanode2:
     image: apache/hadoop:3.4.1
     hostname: datanode2
@@ -29,6 +34,8 @@ services:
     depends_on: [namenode]
     volumes:
       - datanode2-data:/opt/hadoop/data/datanode
+      - ./configs/hadoop/core-site.xml:/opt/hadoop/etc/hadoop/core-site.xml:ro
+      - ./configs/hadoop/hdfs-site.xml:/opt/hadoop/etc/hadoop/hdfs-site.xml:ro
   spark-master:
     image: apache/spark:3.5.3
     hostname: spark-master
@@ -60,7 +67,7 @@ services:
     command: >
       sh -c "pip install -q streamlit pandas &&
              streamlit run dashboard/app.py --server.port 8501 --
-             --data data/serving/dashboard_data"
+             --data results/dashboard_data"
     ports:
       - "8501:8501"
     volumes:

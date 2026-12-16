@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Pipeline đối soát Project 23 bằng PySpark (DataFrame + Spark SQL).
 
-Luồng: Raw (CSV ledger + JSON switch trên HDFS/thư mục local mô phỏng HDFS)
+Luồng: Raw (CSV ledger + JSON switch trên HDFS hdfs:// hoặc thư mục local)
   -> kiểm tra schema/miền giá trị, cách ly bản ghi hỏng (quarantine)   [F01]
   -> khử trùng bản sao giống hệt, giữ xung đột riêng                  [F01]
   -> full outer join theo txn_id, phân loại 6 nhóm, ưu tiên
@@ -45,20 +45,48 @@ def build_spark(app: str = "cs330-project23", master: str = "local[4]",
                .config("spark.sql.shuffle.partitions", str(shuffle_partitions))
                .config("spark.sql.session.timeZone", "UTC")
                .config("spark.driver.memory", "3g")
-               .config("spark.sql.adaptive.enabled", "true"))
+               .config("spark.sql.adaptive.enabled", "true")
+               # Tránh callback Py4J của foreachBatch bị reset trên máy
+               # ưu tiên IPv6; vô hại trên Windows/Linux thông thường.
+               .config("spark.driver.extraJavaOptions",
+                       "-Djava.net.preferIPv4Stack=true")
+               .config("spark.executor.extraJavaOptions",
+                       "-Djava.net.preferIPv4Stack=true"))
     # Máy có /tmp nhỏ: đặt SPARK_LOCAL_DIR tới đĩa rộng để shuffle không tràn.
     local_dir = os.environ.get("SPARK_LOCAL_DIR")
     if local_dir:
         builder = builder.config("spark.local.dir", local_dir)
+    # HDFS thật: HDFS_NAMENODE=hdfs://namenode:9000 (compose) hoặc
+    # hdfs://localhost:9000 (pseudo-distributed). Đường dẫn hdfs:// tường minh
+    # trong --raw/--output cũng hoạt động không cần biến này.
+    namenode = os.environ.get("HDFS_NAMENODE")
+    if namenode:
+        builder = builder.config("spark.hadoop.fs.defaultFS", namenode)
     return builder.getOrCreate()
+
+
+def join_path(base: str, *parts: str) -> str:
+    """Nối đường dẫn giữ nguyên scheme hdfs:// (os.path.join làm hỏng //)."""
+    out = base.rstrip("/")
+    for part in parts:
+        out = out + "/" + part.strip("/")
+    return out
+
+
+def is_hdfs(path: str) -> bool:
+    return path.startswith("hdfs://")
 
 
 def _invalid_reason(df: DataFrame, time_col: str, has_unit: bool) -> DataFrame:
     reason = (
         F.when(F.col("txn_id").isNull() | (F.trim(F.col("txn_id")) == ""), "MISSING_TXN_ID")
         .when(F.col("amount_vnd").isNull() | (F.col("amount_vnd") <= 0), "INVALID_AMOUNT")
-        .when(~F.col("status").isin(STATUSES), "INVALID_STATUS")
-        .when(~F.col("channel").isin(CHANNELS), "INVALID_CHANNEL")
+        # NULL phải kiểm tra tường minh: ~isin cho NULL (không phải TRUE)
+        # trong Spark SQL nên bản ghi thiếu status/channel sẽ lọt quarantine.
+        .when(F.col("status").isNull() | ~F.col("status").isin(STATUSES),
+              "INVALID_STATUS")
+        .when(F.col("channel").isNull() | ~F.col("channel").isin(CHANNELS),
+              "INVALID_CHANNEL")
         .when(F.col(time_col).isNull() | F.col("ingest_time").isNull(), "INVALID_TIMESTAMP")
     )
     if has_unit:
@@ -147,6 +175,36 @@ def classify(ledger_txn: DataFrame, switch_txn: DataFrame,
                         .otherwise("NEW")))
 
 
+def duplicate_conflict_detail(df: DataFrame, source: str,
+                              time_col: str) -> DataFrame:
+    """Toàn bộ bản ghi thuộc txn_id xung đột ở một nguồn (không chỉ đại diện).
+
+    Chuyên viên cần thấy mọi phiên bản tiền/trạng thái/kênh để xác minh,
+    nên bảng này bảo toàn từng dòng gốc đã khử trùng giống hệt.
+    """
+    variants = (df.groupBy("txn_id")
+                .agg(F.countDistinct("amount_vnd", "status", "channel")
+                     .alias("variant_count"), F.count("*").alias("row_count"))
+                .filter(F.col("variant_count") > 1))
+    unit = F.col("unit_id") if "unit_id" in df.columns else F.lit(None).cast("string")
+    return (df.join(variants, on="txn_id", how="inner")
+            .select(F.col("txn_id"), F.lit(source).alias("source"),
+                    F.col(time_col).alias("event_time"), F.col("ingest_time"),
+                    F.col("amount_vnd"), F.col("channel"),
+                    unit.alias("unit_id"), F.col("status"),
+                    F.col("variant_count"), F.col("row_count"))
+            .orderBy("txn_id", "ingest_time", "amount_vnd"))
+
+
+def release(out: dict) -> None:
+    """Giải phóng mọi DataFrame đã persist (benchmark không bị cache cũ ảnh hưởng)."""
+    for df in out.get("_persisted", []):
+        try:
+            df.unpersist()
+        except Exception:
+            pass
+
+
 def reconcile(spark: SparkSession, ledger_path: str, switch_path: str,
               as_of: str, collect_counts: bool = True) -> dict:
     """Chạy toàn bộ F01-F04, trả về dict các DataFrame + số đếm kiểm chứng."""
@@ -184,8 +242,18 @@ def reconcile(spark: SparkSession, ledger_path: str, switch_path: str,
             counts["ledger_valid"] - counts["ledger_after_dedup"]
         counts["switch_identical_duplicates_removed"] = \
             counts["switch_valid"] - counts["switch_after_dedup"]
+    conflicts = (duplicate_conflict_detail(ledger_dedup, "ledger", "posting_time")
+                 .unionByName(duplicate_conflict_detail(switch_dedup, "switch",
+                                                       "event_time")))
+    if collect_counts:
+        counts["duplicate_conflict_detail_rows"] = conflicts.count()
+        counts["duplicate_conflict_txn"] = \
+            conflicts.select("txn_id").distinct().count()
     return {"result": result, "ledger_quarantine": ledger_q,
-            "switch_quarantine": switch_q, "counts": counts}
+            "switch_quarantine": switch_q, "duplicate_conflicts": conflicts,
+            "counts": counts,
+            "_persisted": [ledger_valid, switch_valid, ledger_dedup,
+                           switch_dedup, result]}
 
 
 def summaries(result: DataFrame) -> dict[str, DataFrame]:
@@ -246,8 +314,8 @@ def ground_truth_eval(spark: SparkSession, result: DataFrame,
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--raw", required=True, help="Thư mục raw (chứa ledger/ và switch/)")
-    ap.add_argument("--output", required=True, help="Thư mục serving đầu ra")
+    ap.add_argument("--raw", required=True, help="Raw local hoặc hdfs://... (chứa ledger/ và switch/)")
+    ap.add_argument("--output", required=True, help="Serving local hoặc hdfs://...")
     ap.add_argument("--as-of", default="2026-12-02T00:00:00Z",
                     help="Mốc đối soát; thiếu <30 phút trước mốc này = PENDING")
     ap.add_argument("--master", default="local[4]")
@@ -257,8 +325,8 @@ def main() -> int:
     spark = build_spark(master=args.master)
     spark.sparkContext.setLogLevel("WARN")
     t0 = time.time()
-    out = reconcile(spark, os.path.join(args.raw, "ledger"),
-                    os.path.join(args.raw, "switch"), as_of=args.as_of)
+    out = reconcile(spark, join_path(args.raw, "ledger"),
+                    join_path(args.raw, "switch"), as_of=args.as_of)
     result, counts = out["result"], out["counts"]
     sums = summaries(result)
 
@@ -267,22 +335,31 @@ def main() -> int:
     # (mỗi partition shuffle x mỗi ngày một file) làm chậm truy vấn lọc ngày.
     (result.repartition("recon_date").write.mode("overwrite")
      .partitionBy("recon_date")
-     .parquet(os.path.join(args.output, "reconciliation")))
+     .parquet(join_path(args.output, "reconciliation")))
     (sums["exceptions"].write.mode("overwrite").partitionBy("issue_type")
-     .parquet(os.path.join(args.output, "exceptions")))
+     .parquet(join_path(args.output, "exceptions")))
     for name in ("by_issue", "by_day_channel_unit", "by_channel"):
         (sums[name].coalesce(1).write.mode("overwrite").option("header", True)
-         .csv(os.path.join(args.output, "dashboard_data", name)))
+         .csv(join_path(args.output, "dashboard_data", name)))
     (out["ledger_quarantine"].write.mode("overwrite")
-     .parquet(os.path.join(args.output, "quarantine", "ledger")))
+     .parquet(join_path(args.output, "quarantine", "ledger")))
     (out["switch_quarantine"].write.mode("overwrite")
-     .parquet(os.path.join(args.output, "quarantine", "switch")))
+     .parquet(join_path(args.output, "quarantine", "switch")))
     (sums["exceptions"].orderBy(F.desc(F.abs(F.col("amount_diff_vnd")))).limit(5000)
      .coalesce(1).write.mode("overwrite").option("header", True)
-     .csv(os.path.join(args.output, "dashboard_data", "exceptions_sample")))
+     .csv(join_path(args.output, "dashboard_data", "exceptions_sample")))
+    # Bảo toàn toàn bộ bản ghi xung đột để chuyên viên kiểm tra từng phiên bản.
+    (out["duplicate_conflicts"].write.mode("overwrite").partitionBy("source")
+     .parquet(join_path(args.output, "duplicate_conflicts")))
+    (out["duplicate_conflicts"].coalesce(1).write.mode("overwrite")
+     .option("header", True)
+     .csv(join_path(args.output, "dashboard_data", "duplicate_conflicts")))
+    # Toàn bộ ngoại lệ cho dashboard lọc đồng bộ (không chỉ mẫu 5.000).
+    (sums["exceptions"].coalesce(1).write.mode("overwrite").option("header", True)
+     .csv(join_path(args.output, "dashboard_data", "exceptions_all")))
 
     # Đọc lại từ kho đã ghi để chứng minh serving dùng được (yêu cầu chung).
-    readback = spark.read.parquet(os.path.join(args.output, "reconciliation"))
+    readback = spark.read.parquet(join_path(args.output, "reconciliation"))
     kpi_rows = (readback.groupBy("issue_type").count().collect())
     total = readback.count()
     match = next((r["count"] for r in kpi_rows if r["issue_type"] == "MATCH"), 0)
@@ -307,12 +384,24 @@ def main() -> int:
     if args.ground_truth:
         confusion, ev = ground_truth_eval(spark, readback, args.ground_truth)
         (confusion.coalesce(1).write.mode("overwrite").option("header", True)
-         .csv(os.path.join(args.output, "dashboard_data", "confusion")))
+         .csv(join_path(args.output, "dashboard_data", "confusion")))
         kpi["ground_truth"] = ev
 
-    os.makedirs(args.output, exist_ok=True)
-    with open(os.path.join(args.output, "kpi.json"), "w", encoding="utf-8") as f:
-        json.dump(kpi, f, ensure_ascii=False, indent=2)
+    kpi_text = json.dumps(kpi, ensure_ascii=False, indent=2)
+    if is_hdfs(args.output):
+        # Ghi kpi.json lên HDFS qua Hadoop FileSystem API của Spark JVM.
+        jvm = spark._jvm
+        conf = spark._jsc.hadoopConfiguration()
+        fs = jvm.org.apache.hadoop.fs.FileSystem.get(
+            jvm.java.net.URI.create(args.output), conf)
+        stream = fs.create(jvm.org.apache.hadoop.fs.Path(
+            join_path(args.output, "kpi.json")), True)
+        stream.write(bytearray(kpi_text.encode("utf-8")))
+        stream.close()
+    else:
+        os.makedirs(args.output, exist_ok=True)
+        with open(join_path(args.output, "kpi.json"), "w", encoding="utf-8") as f:
+            f.write(kpi_text)
     print(json.dumps(kpi, ensure_ascii=False, indent=2))
     spark.stop()
     return 0

@@ -27,17 +27,33 @@
 - **Accuracy 100% có đáng ngờ không?** Luật phân loại xác định, lỗi tiêm
   không giao nhau nên 100% là kỳ vọng; giá trị là chứng minh không mất/nhân
   đôi ở 5 triệu dòng, kèm kiểm thử đáp án tay độc lập.
-- **Đã chạy cụm HDFS/Spark thật chưa?** Chưa. Số liệu chạy local[4] một máy,
-  thư mục local mô phỏng bố cục HDFS theo phương án đề cho phép;
-  docker-compose là cấu hình cụm 2 DataNode + 2 worker cần kiểm chứng riêng.
+- **Đã chạy HDFS thật chưa?** Đã chạy HDFS pseudo-distributed thật
+  (Hadoop 3.4.1, 1 NameNode + 1 DataNode, replication 1): nạp raw mẫu lên
+  hdfs://localhost:9000, Spark đọc/ghi serving + kpi.json trên HDFS và đọc lại
+  kiểm chứng, bằng chứng results/hdfs_evidence.txt. Benchmark S/M/L vẫn chạy
+  local[4]; compose mở rộng 2 DataNode + 2 Spark worker qua
+  scripts/run_hdfs_demo.sh. Không tuyên bố hiệu năng cụm nhiều máy.
 - **Phân vùng Parquet hiệu quả thế nào?** Truy vấn 1 ngày + 1 kênh: median
   1,277s → 0,415s (khoảng 3,1 lần), kết quả giống hệt. Lần đầu không
   repartition theo ngày tạo hàng nghìn file nhỏ nên còn chậm hơn; sửa bằng
   repartition trước khi ghi.
+- **Stream đối soát hai nguồn thế nào?** Nhận cả ledger CSV và switch JSON,
+  foreachBatch ghi sự kiện hợp lệ vào kho trạng thái Parquet rồi tính lại
+  đối soát bằng cùng classify() của batch. Mới một phía là PENDING; phía còn
+  lại tới muộn thì snapshot cập nhật MATCH/lệch tương ứng. Kiểm chứng 2 giai
+  đoạn trong tests/test_streaming.py.
 - **Stream chống nhân đôi thế nào?** Checkpoint ghi nhớ file đã xử lý;
-  chạy lại cùng input cho đúng 8.388 dòng cửa sổ, 9.966 giao dịch như lần đầu.
-- **Watermark 30 phút để làm gì?** Chờ dữ liệu đến muộn trong cửa sổ;
-  muộn hơn watermark bị loại khỏi stream, batch cuối ngày vẫn xử lý đủ.
+  chạy lại không xử lý lại file cũ, snapshot không nhân đôi.
+- **Watermark 30 phút để làm gì?** Ngưỡng chờ dữ liệu muộn; bản tin muộn hơn
+  watermark được đếm riêng late_beyond_watermark và vẫn vào kho trạng thái
+  để đối soát, không mất âm thầm. Batch cuối ngày là kết quả chính thức.
+- **NULL status/channel xử lý sao?** Kiểm tra isNull tường minh trước isin
+  vì ~isin cho NULL trong Spark SQL; có test quarantine NULL đầy đủ.
+- **Chi tiết trùng xung đột ở đâu?** Bảng duplicate_conflicts bảo toàn mọi
+  phiên bản của cả hai nguồn, dashboard tra theo txn_id.
+- **Dashboard lọc có đồng bộ không?** Một bộ lọc ngày/kênh/đơn vị/loại áp
+  dụng cho KPI, biểu đồ và drill-down toàn bộ exceptions_all có phân trang,
+  cộng mục streaming snapshot làm mới được.
 - **Đơn vị của giao dịch thiếu ledger?** UNKNOWN vì switch không có unit_id.
 - **Chênh lệch SUCCESS 6.529.930.000 VND nghĩa là gì?** Tổng lệch sổ cộng dồn
   từ thiếu/lệch tiền/lệch trạng thái, dùng định lượng mức lệch; không phải số
@@ -52,6 +68,6 @@
 | Cách ly ledger / switch | 3.350 / 1.650 dòng |
 | MATCH / ngoại lệ | 4.924.831 (98,50%) / 75.169 (1,50%) |
 | Trùng xung đột | 25.021 (nhóm ngoại lệ lớn nhất) |
-| Kiểm thử | pytest 6/6 |
+| Kiểm thử | pytest 14/14 |
 | Benchmark median S/M/L | 36,5s / 125,4s / 246,6s, mỗi mức 3 lần |
 | Tối ưu phân vùng | 1,277s → 0,415s, kết quả giống hệt |

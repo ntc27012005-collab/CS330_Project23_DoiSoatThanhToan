@@ -1,5 +1,6 @@
 # Cấu hình Project 23 - Đối soát giao dịch thanh toán số (CS330)
-# Đường dẫn local mô phỏng bố cục HDFS; khi chạy cụm thật thay bằng hdfs://namenode:9000/...
+# Local cho demo nhanh; HDFS thật: hdfs://localhost:9000 (pseudo-distributed)
+# hoặc hdfs://namenode:9000 (docker compose). Xem results/hdfs_evidence.txt
 spark:
   master: local[4]          # mô phỏng 1 máy; cụm thật: spark://spark-master:7077
   shuffle_partitions: 32
@@ -9,6 +10,8 @@ storage:
   raw: data/raw
   serving: data/serving
   checkpoint: data/checkpoint/stream
+  hdfs_raw: hdfs://namenode:9000/cs330/raw
+  hdfs_serving: hdfs://namenode:9000/cs330/serving
 generator:
   seed: 42
   n_target_l: 5000000       # mức L theo đề; S=10%, M=50%
@@ -30,5 +33,5 @@ reconcile:
   units: 40
 stream:
   watermark_minutes: 30
-  window_minutes: 5
-  replay_rate_events_per_sec: 100
+  mode: two_source_reconciliation  # foreachBatch + kho trang thai, PENDING -> cap nhat khi du lieu muon toi
+  checkpoint: data/checkpoint/stream-reconcile

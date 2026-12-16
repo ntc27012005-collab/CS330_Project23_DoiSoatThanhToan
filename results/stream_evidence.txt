@@ -1,7 +1,14 @@
-Structured Streaming kiem chung tren du lieu mau 10.000 giao dich (switch 9.975 dong):
-- Lan 1 (--available-now, checkpoint moi): Stream rows=8388 total_txn=9966
-- Lan 2 (cung checkpoint, cung input): Stream rows=8388 total_txn=9966
-=> Chay lai khong nhan doi so lieu o sink nho checkpoint.
-- 9.966 < 9.972 dong switch hop le: mot so ban tin den muon vuot watermark 30 phut
-  bi loai khoi cua so stream (late dropped), dung chinh sach watermark da khai bao.
-  Doi soat batch cuoi ngay van xu ly du 10.000 giao dich.
+Structured Streaming doi soat hai nguon (kiem chung that 2026-12-17)
+Thiet ke: ledger CSV stream + switch JSON stream, watermark 30 phut,
+foreachBatch ghi su kien hop le vao kho trang thai Parquet, tinh lai doi soat
+bang cung classify() cua batch, snapshot cap nhat theo micro-batch.
+- Kiem thu tich hop tests/test_streaming.py (1 passed):
+  giai doan 1 chi co ledger TXN1/TXN2 -> MISSING_SWITCH/PENDING;
+  giai doan 2 switch toi muon 20 phut (cung checkpoint) ->
+  TXN1 MATCH, TXN2 AMOUNT_MISMATCH. File ledger cu khong bi xu ly lai.
+- Demo tay 3 giao dich: batch=0 pending=3 MISSING_SWITCH; batch=1 switch toi
+  -> MATCH 1, AMOUNT_MISMATCH 1, STATUS_MISMATCH 1, pending=0.
+- Ban tin muon hon watermark khong bi loai am tham: dem rieng
+  late_beyond_watermark trong log micro-batch, van vao kho trang thai.
+Gioi han demo: snapshot tinh lai toan bo kho trang thai moi micro-batch;
+san xuat nen dung Delta/Iceberg MERGE hoac state store de cap nhat tang dan.

@@ -1,14 +1,12 @@
-============================= test session starts ==============================
-platform linux -- Python 3.12.3, pytest-9.2.0, pluggy-1.7.0 -- /home/hatch/workspace/cs330-project23/.venv/bin/python
-cachedir: .pytest_cache
-rootdir: /home/hatch/workspace/cs330-project23/CS330_Project23_DoiSoatThanhToan
-collecting ... collected 6 items
-
-tests/test_reconcile.py::test_six_classes_hand_answer PASSED             [ 16%]
-tests/test_reconcile.py::test_identical_duplicate_removed_not_conflict PASSED [ 33%]
-tests/test_reconcile.py::test_conflict_priority_over_amount_and_status PASSED [ 50%]
-tests/test_reconcile.py::test_quarantine_invalid_rows PASSED             [ 66%]
-tests/test_reconcile.py::test_pending_missing_within_30_minutes PASSED   [ 83%]
-tests/test_reconcile.py::test_generator_counts_and_disjoint_issues PASSED [100%]
-
-============================== 6 passed in 36.30s ==============================
+Ket qua kiem thu Project 23 (chay that 2026-12-17, Python 3.12, PySpark 3.5.3, Java 17)
+- tests/test_reconcile.py + tests/test_pipeline_extra.py: 13 passed
+  (6 nhom phan loai, trung giong het, uu tien xung dot, quarantine ke ca
+   NULL status/channel/amount/timestamp va txn_id rong, PENDING 10 phut /
+   29:59 / dung 30:00 CONFIRMED / 31 phut, xung dot ca hai nguon + chi tiet
+   duplicate_conflicts bao toan tung ban ghi, tong SUCCESS, pipeline
+   CSV/JSON -> Parquet doc lai, generator null-rate + tham so sai,
+   dashboard loc dong bo + phan trang + stream summary)
+- tests/test_streaming.py: 1 passed
+  (giai doan 1 chi ledger -> MISSING_SWITCH/PENDING; giai doan 2 switch toi
+   muon cung checkpoint -> MATCH + AMOUNT_MISMATCH)
+Tong: 14/14 test dat.

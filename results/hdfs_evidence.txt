@@ -1,0 +1,64 @@
+Project 23 - Bang chung chay HDFS that (pseudo-distributed: 1 NameNode + 1 DataNode, replication=1)
+Thoi diem: 2026-12-17 (Asia/Saigon)
+Hadoop: 3.4.1, Java: Temurin 17, Spark: local[4] doc/ghi hdfs://localhost:9000
+
+== hdfs dfsadmin -report (rut gon) ==
+Configured Capacity: 161042399232 (149.98 GB)
+DFS Used: 4806773 (4.58 MB)
+	Missing blocks: 0
+Live datanodes (1):
+Configured Capacity: 161042399232 (149.98 GB)
+DFS Used: 4806773 (4.58 MB)
+Non DFS Used: 6012585867 (5.60 GB)
+
+== Raw tren HDFS ==
+206.6 K  206.6 K  /cs330/raw-sample/ground_truth
+902.8 K  902.8 K  /cs330/raw-sample/ledger
+1.7 M    1.7 M    /cs330/raw-sample/switch
+
+== Serving tren HDFS ==
+Found 6 items
+drwxr-xr-x   - root supergroup          0 2026-12-17 01:29 /cs330/serving-sample/dashboard_data
+drwxr-xr-x   - root supergroup          0 2026-12-17 01:29 /cs330/serving-sample/duplicate_conflicts
+drwxr-xr-x   - root supergroup          0 2026-12-17 01:29 /cs330/serving-sample/exceptions
+-rw-r--r--   3 root supergroup       1926 2026-12-17 01:29 /cs330/serving-sample/kpi.json
+drwxr-xr-x   - root supergroup          0 2026-12-17 01:29 /cs330/serving-sample/quarantine
+drwxr-xr-x   - root supergroup          0 2026-12-17 01:29 /cs330/serving-sample/reconciliation
+298.8 K  896.4 K  /cs330/serving-sample/dashboard_data
+4.8 K    14.5 K   /cs330/serving-sample/duplicate_conflicts
+642.5 K  1.9 M    /cs330/serving-sample/exceptions
+1.9 K    5.6 K    /cs330/serving-sample/kpi.json
+5.5 K    16.6 K   /cs330/serving-sample/quarantine
+892.6 K  2.6 M    /cs330/serving-sample/reconciliation
+
+== kpi.json doc tu HDFS (rut gon) ==
+{
+  "ledger_quarantine": 7,
+  "ledger_after_dedup": 10017,
+  "switch_quarantine": 3,
+  "switch_after_dedup": 9972,
+  "ledger_valid": 10017,
+  "switch_valid": 9972,
+  "ledger_input": 10024,
+  "switch_input": 9975,
+  "ledger_identical_duplicates_removed": 0,
+  "switch_identical_duplicates_removed": 0,
+  "duplicate_conflict_detail_rows": 96,
+  "duplicate_conflict_txn": 48,
+  "reconciled_total": 10000,
+  "match_count": 9853,
+  "exception_count": 147,
+  "match_rate": 0.9853,
+  "by_issue": {
+    "MATCH": 9853,
+    "AMOUNT_MISMATCH": 19,
+    "STATUS_MISMATCH": 21,
+    "DUPLICATE_CONFLICT": 48,
+    "MISSING_SWITCH": 28,
+    "MISSING_LEDGER": 31
+  },
+  "ledger_success_vnd": 6893164000,
+  "switch_success_vnd": 6884007000,
+  "pending_count": 0,
+  "as_of": "2026-12-02T00:00:00Z",
+  "master": "local[4]",
