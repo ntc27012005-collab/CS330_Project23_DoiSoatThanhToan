@@ -12,10 +12,13 @@ Khác bản tổng hợp cửa sổ trước đây, luồng này thực hiện n
     các micro-batch sau, snapshot được cập nhật thành MATCH/lệch tương ứng.
     Quá 30 phút theo đồng hồ stream (max ingest_time đã thấy) mà vẫn thiếu
     thì chuyển CONFIRMED.
-  - Bản tin muộn hơn watermark không bị mất âm thầm: sự kiện vẫn vào kho
-    trạng thái qua foreachBatch (file stream không tự loại theo watermark
-    ở chế độ này), nhưng được đếm riêng là late_beyond_watermark trong log
-    micro-batch để kiểm soát.
+  - Hai chính sách dữ liệu muộn tách bạch:
+    (a) Truy vấn cửa sổ stateful 5 phút (window_counts) dùng watermark
+        30 phút thật của Structured Streaming: bản tin có event_time cũ hơn
+        watermark hiện tại bị loại khỏi cửa sổ đã đóng (append mode).
+    (b) Đối soát hai nguồn không loại bản tin muộn, vì loại bỏ sẽ tạo thiếu
+        giả; bản tin vẫn vào kho trạng thái, được đếm riêng
+        late_beyond_watermark trong log/metrics để kiểm soát.
 
 Giới hạn quy mô demo: kho trạng thái là Parquet append và snapshot tính lại
 toàn bộ mỗi micro-batch. Sản xuất nên thay bằng Delta/Iceberg MERGE hoặc
@@ -24,7 +27,9 @@ state store của Structured Streaming để chỉ cập nhật txn_id bị ản
 from __future__ import annotations
 
 import argparse
+import csv
 import os
+import time
 
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
@@ -65,8 +70,10 @@ def reconcile_state(spark: SparkSession, state_path: str) -> DataFrame:
                     as_of=as_of_str)
 
 
-def make_batch_handler(spark: SparkSession, state_path: str, output: str):
+def make_batch_handler(spark: SparkSession, state_path: str, output: str,
+                       metrics_path: str = ""):
     def handle(batch_df: DataFrame, batch_id: int) -> None:
+        started = time.time()
         if batch_df.rdd.isEmpty():
             print(f"[stream] batch={batch_id} empty", flush=True)
             return
@@ -79,25 +86,53 @@ def make_batch_handler(spark: SparkSession, state_path: str, output: str):
         switch_valid, switch_q = split_valid_quarantine(
             switch_raw, "event_time", False, "switch")
         valid = (normalize_ledger(ledger_valid.drop("source"))
-                 .unionByName(normalize_switch(switch_valid.drop("source"))))
-        # Đếm bản tin muộn hơn watermark 30 phút so với ingest của chính nó
-        # (event_time cũ hơn ingest_time quá 30 phút) để kiểm soát, không loại.
-        late = valid.filter(
-            F.unix_timestamp("ingest_time") - F.unix_timestamp("event_time")
-            > 30 * 60).count()
+                 .unionByName(normalize_switch(switch_valid.drop("source")))
+                 .persist())
+        # Một lượt agg duy nhất cho rows/late/quarantine thay vì nhiều count.
+        stats = valid.agg(
+            F.count("*").alias("valid_rows"),
+            F.sum(F.when(F.unix_timestamp("ingest_time")
+                         - F.unix_timestamp("event_time") > 30 * 60, 1)
+                  .otherwise(0)).alias("late"),
+            F.sum(F.when(F.col("source") == "ledger", 1).otherwise(0))
+            .alias("ledger_valid"),
+            F.sum(F.when(F.col("source") == "switch", 1).otherwise(0))
+            .alias("switch_valid")).first()
+        rows_in = batch_df.count()
+        late = int(stats["late"] or 0)
         valid.write.mode("append").parquet(state_path)
-        snapshot = reconcile_state(spark, state_path)
+        valid.unpersist()
+        snapshot = reconcile_state(spark, state_path).persist()
         snapshot.write.mode("overwrite").parquet(
             join_path(output, "reconciliation_snapshot"))
         (snapshot.coalesce(1).write.mode("overwrite").option("header", True)
          .csv(join_path(output, "dashboard_data", "stream_reconciliation")))
-        counts = {r["issue_type"]: r["count"] for r in
-                  snapshot.groupBy("issue_type").count().collect()}
-        pending = snapshot.filter(F.col("recon_state") == "PENDING").count()
-        print(f"[stream] batch={batch_id} quarantine_ledger={ledger_q.count()} "
-              f"quarantine_switch={switch_q.count()} "
+        # Một lượt groupBy duy nhất cho by_issue + pending + tổng snapshot.
+        agg_rows = (snapshot.groupBy("issue_type")
+                    .agg(F.count("*").alias("count"),
+                         F.sum(F.when(F.col("recon_state") == "PENDING", 1)
+                               .otherwise(0)).alias("pending"))
+                    .collect())
+        counts = {r["issue_type"]: r["count"] for r in agg_rows}
+        pending = int(sum(r["pending"] or 0 for r in agg_rows))
+        snapshot_rows = int(sum(counts.values()))
+        snapshot.unpersist()
+        processing_ms = round((time.time() - started) * 1000, 1)
+        print(f"[stream] batch={batch_id} rows_in={rows_in} "
               f"late_beyond_watermark={late} pending={pending} "
-              f"by_issue={counts}", flush=True)
+              f"processing_ms={processing_ms} by_issue={counts}", flush=True)
+        if metrics_path:
+            new_file = not os.path.exists(metrics_path)
+            os.makedirs(os.path.dirname(os.path.abspath(metrics_path)),
+                        exist_ok=True)
+            with open(metrics_path, "a", newline="", encoding="utf-8") as f:
+                writer = csv.writer(f)
+                if new_file:
+                    writer.writerow(["batch_id", "rows_in", "processing_ms",
+                                     "pending", "late_beyond_watermark",
+                                     "snapshot_rows"])
+                writer.writerow([batch_id, rows_in, processing_ms,
+                                 pending, late, snapshot_rows])
     return handle
 
 
@@ -113,13 +148,19 @@ def main() -> int:
     ap.add_argument("--state", default="",
                     help="Kho trạng thái sự kiện (mặc định <output>/state)")
     ap.add_argument("--master", default="local[4]")
+    ap.add_argument("--metrics-output", default="",
+                    help="CSV metrics từng micro-batch (benchmark streaming)")
+    ap.add_argument("--trigger-seconds", type=int, default=10,
+                    help="Chu kỳ micro-batch khi chạy thường trực")
     ap.add_argument("--available-now", action="store_true",
                     help="Xử lý hết file hiện có rồi dừng (kiểm thử/demo)")
     args = ap.parse_args()
     state_path = args.state or join_path(args.output, "state")
 
+    # Micro-batch nhỏ: shuffle partitions thấp tránh overhead 32 partition
+    # của batch mức L; tăng theo lưu lượng thật khi triển khai.
     spark = build_spark(app="cs330-project23-stream-reconcile",
-                        master=args.master)
+                        master=args.master, shuffle_partitions=4)
     spark.sparkContext.setLogLevel("WARN")
     ledger_stream = (spark.readStream.schema(LEDGER_SCHEMA)
                      .option("header", True).option("maxFilesPerTrigger", 1)
@@ -130,14 +171,52 @@ def main() -> int:
     combined = (normalize_ledger(ledger_stream)
                 .unionByName(normalize_switch(switch_stream))
                 .withWatermark("event_time", "30 minutes"))
+    # Truy vấn 1: cửa sổ stateful 5 phút với watermark thật. Append mode chỉ
+    # phát cửa sổ khi watermark vượt cuối cửa sổ; bản tin tới sau đó với
+    # event_time thuộc cửa sổ đã đóng bị Structured Streaming loại bỏ.
+    window_counts = (combined
+                     .groupBy(F.window("event_time", "5 minutes"),
+                              F.col("source"), F.col("channel"),
+                              F.col("status"))
+                     .agg(F.count("*").alias("txn_count"),
+                          F.sum("amount_vnd").alias("amount_vnd")))
+    window_writer = (window_counts.writeStream.outputMode("append")
+                     .format("parquet")
+                     .option("path", join_path(args.output, "window_counts"))
+                     .option("checkpointLocation",
+                             args.checkpoint.rstrip("/") + "-window"))
+    window_writer = (window_writer.trigger(availableNow=True)
+                     if args.available_now
+                     else window_writer.trigger(
+                     processingTime=f"{args.trigger_seconds} seconds"))
+    window_query = window_writer.start()
+
+    # Truy vấn 2: đối soát hai nguồn qua kho trạng thái (không loại bản tin
+    # muộn, xem docstring hai chính sách).
     writer = (combined.writeStream
-              .foreachBatch(make_batch_handler(spark, state_path, args.output))
+              .foreachBatch(make_batch_handler(spark, state_path, args.output,
+                                               args.metrics_output))
               .option("checkpointLocation", args.checkpoint)
               .outputMode("append"))
     writer = (writer.trigger(availableNow=True) if args.available_now
-              else writer.trigger(processingTime="10 seconds"))
+              else writer.trigger(
+                  processingTime=f"{args.trigger_seconds} seconds"))
     query = writer.start()
     query.awaitTermination()
+    window_query.awaitTermination()
+    try:
+        windows = spark.read.parquet(join_path(args.output, "window_counts"))
+        (windows.select(F.col("window.start").alias("window_start"),
+                        F.col("window.end").alias("window_end"),
+                        "source", "channel", "status", "txn_count",
+                        "amount_vnd")
+         .coalesce(1).write.mode("overwrite").option("header", True)
+         .csv(join_path(args.output, "dashboard_data", "window_counts")))
+        total_window = windows.agg(F.sum("txn_count")).first()[0]
+        print(f"Window counts rows={windows.count()} "
+              f"txn_in_closed_windows={total_window}")
+    except Exception as exc:
+        print(f"Window counts rows=0 ({exc.__class__.__name__})")
     snapshot_path = join_path(args.output, "reconciliation_snapshot")
     try:
         out = spark.read.parquet(snapshot_path)

@@ -1,0 +1,42 @@
+Bang chung cum phan tan da tien trinh (chay that 2026-12-17)
+HDFS Hadoop 3.4.1: 1 NameNode + 2 DataNode, replication 2
+Spark 3.5.3 local-cluster[2,2,1024]: 2 worker/executor, moi executor 2 core
+Lenh: HDFS_NAMENODE=hdfs://localhost:9000 python src/reconcile.py --master local-cluster[2,2,1024] --raw hdfs://localhost:9000/cs330/raw-sample --output hdfs://localhost:9000/cs330/serving-cluster --ground-truth hdfs://localhost:9000/cs330/raw-sample/ground_truth/expected_issue.csv
+Luu y: cum da tien trinh tren mot may; docker-compose.yml la cau hinh nhieu may tuong ung.
+
+=== hdfs dfsadmin -report ===
+Configured Capacity: 322084798464 (299.96 GB)
+DFS Used: 10276568 (9.80 MB)
+	Under replicated blocks: 272
+	Missing blocks: 0
+Live datanodes (2):
+Name: 127.0.0.1:9866 (localhost)
+Configured Capacity: 161042399232 (149.98 GB)
+DFS Used: 7501432 (7.15 MB)
+Non DFS Used: 6045780360 (5.63 GB)
+Name: 127.0.0.1:9869 (localhost)
+Configured Capacity: 161042399232 (149.98 GB)
+DFS Used: 2775136 (2.65 MB)
+Non DFS Used: 6050506656 (5.63 GB)
+
+=== Spark UI REST executors (results/spark_executors_cluster.json) ===
+driver localhost:37989 cores 0 active True
+1 127.0.0.1:36673 cores 2 active True
+0 127.0.0.1:37127 cores 2 active True
+
+=== hdfs dfs -ls /cs330/serving-cluster ===
+Found 6 items
+drwxr-xr-x   - root supergroup          0 2026-12-17 02:10 /cs330/serving-cluster/dashboard_data
+drwxr-xr-x   - root supergroup          0 2026-12-17 02:10 /cs330/serving-cluster/duplicate_conflicts
+drwxr-xr-x   - root supergroup          0 2026-12-17 02:10 /cs330/serving-cluster/exceptions
+-rw-r--r--   3 root supergroup       1942 2026-12-17 02:10 /cs330/serving-cluster/kpi.json
+drwxr-xr-x   - root supergroup          0 2026-12-17 02:10 /cs330/serving-cluster/quarantine
+drwxr-xr-x   - root supergroup          0 2026-12-17 02:09 /cs330/serving-cluster/reconciliation
+
+=== kpi.json tren HDFS (trich) ===
+  "duplicate_conflict_detail_rows": 96,
+  "duplicate_conflict_txn": 48,
+  "reconciled_total": 10000,
+  "match_count": 9853,
+  "exception_count": 147,
+    "accuracy": 1.0,

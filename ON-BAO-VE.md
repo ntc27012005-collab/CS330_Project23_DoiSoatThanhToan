@@ -68,6 +68,6 @@
 | Cách ly ledger / switch | 3.350 / 1.650 dòng |
 | MATCH / ngoại lệ | 4.924.831 (98,50%) / 75.169 (1,50%) |
 | Trùng xung đột | 25.021 (nhóm ngoại lệ lớn nhất) |
-| Kiểm thử | pytest 14/14 |
+| Kiểm thử | pytest 15/15 |
 | Benchmark median S/M/L | 36,5s / 125,4s / 246,6s, mỗi mức 3 lần |
 | Tối ưu phân vùng | 1,277s → 0,415s, kết quả giống hệt |

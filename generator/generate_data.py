@@ -218,7 +218,10 @@ def main() -> int:
                 expected_t = done / args.rate
                 if time.time() - t0 < expected_t:
                     time.sleep(expected_t - (time.time() - t0))
-            print(f"[{done:,}/{args.n:,}] ledger={n_ledger:,} switch={n_switch:,}",
+            elapsed = time.time() - t0
+            print(f"[{done:,}/{args.n:,}] ledger={n_ledger:,} switch={n_switch:,} "
+                  f"elapsed={elapsed:.2f}s "
+                  f"throughput={done / elapsed if elapsed else 0:.1f} txn/s",
                   flush=True)
 
     def dir_bytes(d):
@@ -233,7 +236,10 @@ def main() -> int:
         "bytes": {"ledger": dir_bytes(ledger_dir), "switch": dir_bytes(switch_dir),
                   "ground_truth": os.path.getsize(gt_path)},
         "sha256_expected_issue": sha256_of(gt_path),
-        "generated_seconds": round(time.time() - t0, 2),
+         "generated_seconds": round(time.time() - t0, 2),
+        "actual_throughput_txn_per_sec": round(
+            args.n / (time.time() - t0), 1) if time.time() > t0 else None,
+        "emitted_rows_total": n_ledger + n_switch,
         "note": "Du lieu mo phong, khong chua thong tin ca nhan hay tai khoan that.",
     }
     with open(os.path.join(args.output, "manifest.json"), "w", encoding="utf-8") as f:

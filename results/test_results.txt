@@ -6,7 +6,8 @@ Ket qua kiem thu Project 23 (chay that 2026-12-17, Python 3.12, PySpark 3.5.3, J
    duplicate_conflicts bao toan tung ban ghi, tong SUCCESS, pipeline
    CSV/JSON -> Parquet doc lai, generator null-rate + tham so sai,
    dashboard loc dong bo + phan trang + stream summary)
-- tests/test_streaming.py: 1 passed
+- tests/test_streaming.py: 2 passed
   (giai doan 1 chi ledger -> MISSING_SWITCH/PENDING; giai doan 2 switch toi
-   muon cung checkpoint -> MATCH + AMOUNT_MISMATCH)
-Tong: 14/14 test dat.
+   muon cung checkpoint -> MATCH + AMOUNT_MISMATCH; watermark that loai ban
+   tin vuot watermark khoi cua so da dong nhung van doi soat du)
+Tong: 15/15 test dat.
