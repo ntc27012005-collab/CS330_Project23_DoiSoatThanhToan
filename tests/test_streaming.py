@@ -23,7 +23,8 @@ def _run_stream(root, ledger_in, switch_in, out, checkpoint):
 
 def _snapshot(out):
     files = glob.glob(os.path.join(
-        str(out), "dashboard_data", "stream_reconciliation", "*.csv"))
+        str(out), "dashboard_data", "stream_reconciliation", "**", "*.csv"),
+        recursive=True)
     assert files, "stream chưa xuất snapshot"
     df = pd.concat([pd.read_csv(f) for f in files], ignore_index=True)
     return {r.txn_id: (r.issue_type, r.recon_state) for r in df.itertuples()}
@@ -124,7 +125,8 @@ def test_pending_confirms_after_clock_advances_without_new_data(tmp_path):
         [sys.executable, os.path.join(root, "src", "stream_replay.py"),
          "--ledger-input", str(ledger_in), "--switch-input", str(switch_in),
          "--output", str(out), "--checkpoint", str(checkpoint),
-         "--trigger-seconds", "2", "--clock-step-minutes", "10"],
+         "--trigger-seconds", "2", "--clock-mode", "simulated",
+         "--clock-step-minutes", "10"],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     try:
         deadline = _time.time() + 300

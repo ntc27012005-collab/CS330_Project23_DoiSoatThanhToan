@@ -48,6 +48,12 @@ HDFS_NAMENODE=hdfs://localhost:9000 "$PY" src/reconcile.py \
   --output hdfs://localhost:9000/cs330/serving-cluster \
   --as-of 2026-12-02T00:00:00Z \
   --ground-truth hdfs://localhost:9000/cs330/raw-sample/ground_truth/expected_issue.csv
+# Block tao truoc khi DataNode thu hai san sang co the under-replicated:
+# nang replication ve 2 va kiem tra fsck truoc khi khang dinh dat RF=2.
+hdfs dfs -setrep -R 2 /cs330 || true
+sleep 5
+hdfs fsck /cs330 -files -blocks -locations 2>/dev/null | grep -E "Status:|Under-replicated|Missing|Total blocks" || true
+hdfs dfsadmin -report | grep -E "Live datanodes|Under replicated|Missing blocks"
 hdfs dfs -ls /cs330/serving-cluster
 hdfs dfs -cat /cs330/serving-cluster/kpi.json | head -30
 echo "Dung cum: hdfs --daemon stop datanode (2 lan) va hdfs --daemon stop namenode"

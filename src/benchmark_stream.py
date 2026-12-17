@@ -121,6 +121,7 @@ def run_rate(rate: int, n: int, chunk: int, workdir: str) -> dict:
         if processing else 0,
         "p95_processing_ms": round(p95, 1),
         "max_backlog_txn": max_backlog,
+        "final_backlog_txn": max(0, n - snapshot_rows(metrics)),
         "snapshot_rows_final": snapshot_rows(metrics),
         "late_beyond_watermark_total": late_total,
         "dropped_window_total": dropped_total,

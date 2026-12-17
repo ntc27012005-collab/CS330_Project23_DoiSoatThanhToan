@@ -20,7 +20,8 @@ from filters import (filter_daily, filter_exceptions, issue_counts, paginate,
 
 
 def read_one(data_dir: str, name: str) -> pd.DataFrame:
-    files = glob.glob(os.path.join(data_dir, name, "*.csv"))
+    files = glob.glob(os.path.join(data_dir, name, "**", "*.csv"),
+                      recursive=True)
     if not files:
         return pd.DataFrame()
     return pd.concat([pd.read_csv(f) for f in files], ignore_index=True)

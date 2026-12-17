@@ -40,3 +40,9 @@ drwxr-xr-x   - root supergroup          0 2026-12-17 02:09 /cs330/serving-cluste
   "match_count": 9853,
   "exception_count": 147,
     "accuracy": 1.0,
+
+Luu y under-replicated: report ghi 272 under-replicated blocks, Missing blocks 0.
+Cac block nay duoc tao khi chi co 1 DataNode / replication 1 truoc khi nang len
+2 DataNode replication 2, nen chua dat replication factor 2 tai thoi diem do.
+scripts/run_cluster_demo.sh da bo sung hdfs dfs -setrep -R 2 /cs330 + hdfs fsck
+de nang replication va kiem tra truoc khi khang dinh dat RF=2.

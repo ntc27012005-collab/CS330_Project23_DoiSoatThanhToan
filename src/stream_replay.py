@@ -20,15 +20,18 @@ Khác bản tổng hợp cửa sổ trước đây, luồng này thực hiện n
         giả; bản tin vẫn vào kho trạng thái, được đếm riêng
         late_beyond_watermark trong log/metrics để kiểm soát.
 
-Giới hạn quy mô demo: kho trạng thái là Parquet append và snapshot tính lại
-toàn bộ mỗi micro-batch. Sản xuất nên thay bằng Delta/Iceberg MERGE hoặc
-state store của Structured Streaming để chỉ cập nhật txn_id bị ảnh hưởng.
+Kho trạng thái và snapshot phân vùng theo bucket hash(txn_id): mỗi
+micro-batch chỉ đọc/ghi các bucket bị ảnh hưởng, số liệu tổng hợp giữ trong
+bộ nhớ và lưu stream_state.json để khôi phục clock/pending/counts sau khi
+khởi động lại. Đồng hồ mặc định realtime (tiến theo thời gian thật);
+--clock-mode simulated mới tiến nhanh theo --clock-step-minutes cho demo/test.
 """
 from __future__ import annotations
 
 import argparse
 import csv
 import datetime as dt
+import json
 import os
 import threading
 import time
@@ -42,6 +45,11 @@ from reconcile import (LEDGER_SCHEMA, SWITCH_SCHEMA, build_spark, classify,
 
 NORMALIZED = ["txn_id", "source", "event_time", "ingest_time", "amount_vnd",
               "channel", "unit_id", "status"]
+BUCKETS = 16
+
+
+def bucket_col():
+    return F.pmod(F.hash(F.col("txn_id")), BUCKETS).alias("bucket")
 
 
 def normalize_ledger(df: DataFrame) -> DataFrame:
@@ -60,31 +68,70 @@ def reconcile_ids(spark: SparkSession, state_path: str,
                   ids: DataFrame, as_of: dt.datetime) -> DataFrame:
     """Đối soát tăng dần: chỉ các txn_id bị ảnh hưởng trong micro-batch
     (giao dịch mới tới hoặc PENDING hết hạn chờ), không tính lại toàn bộ."""
+    buckets = [r["bucket"] for r in ids.select("bucket").distinct().collect()]
     events = (spark.read.parquet(state_path)
-              .join(F.broadcast(ids), on="txn_id", how="inner"))
+              .filter(F.col("bucket").isin(buckets))
+              .join(F.broadcast(ids.select("txn_id")), on="txn_id",
+                    how="inner"))
     ledger = dedup_identical(events.filter(F.col("source") == "ledger")
                              .withColumnRenamed("event_time", "posting_time")
                              .drop("source"))
     switch = dedup_identical(events.filter(F.col("source") == "switch")
                              .drop("source", "unit_id"))
-    return classify(per_txn(ledger, "ledger", "posting_time", True),
-                    per_txn(switch, "switch", "event_time", False),
-                    as_of=as_of.strftime("%Y-%m-%d %H:%M:%S"))
+    return (classify(per_txn(ledger, "ledger", "posting_time", True),
+                     per_txn(switch, "switch", "event_time", False),
+                     as_of=as_of.strftime("%Y-%m-%d %H:%M:%S"))
+            .withColumn("bucket", bucket_col()))
 
 
 def make_batch_handler(spark: SparkSession, state_path: str, output: str,
                        metrics_path: str = "",
-                       clock_step_minutes: float = 10.0):
+                       clock_step_minutes: float = 10.0,
+                       clock_mode: str = "realtime"):
     # Đồng hồ stream bền qua các micro-batch: max ingest đã thấy; khi không
     # có dữ liệu mới, mỗi micro-batch rỗng tiến đồng hồ thêm clock_step để
     # PENDING quá 30 phút chuyển CONFIRMED thay vì treo mãi.
-    state = {"clock": None, "max_event": None, "pending": 0}
-    lock = threading.Lock()
+    spark.conf.set("spark.sql.sources.partitionOverwriteMode", "dynamic")
+    state = {"clock": None, "max_event": None, "pending": 0, "counts": {},
+             "last_tick_wall": time.time()}
+    # Khôi phục clock/pending/counts sau khởi động lại (đường dẫn local).
+    state_file = os.path.join(output, "stream_state.json")
+    if "://" not in output and os.path.exists(state_file):
+        try:
+            saved = json.load(open(state_file, encoding="utf-8"))
+            state["clock"] = (dt.datetime.fromisoformat(saved["clock"])
+                              if saved.get("clock") else None)
+            state["max_event"] = (dt.datetime.fromisoformat(saved["max_event"])
+                                  if saved.get("max_event") else None)
+            state["pending"] = int(saved.get("pending", 0))
+            state["counts"] = {k: int(v) for k, v in
+                               saved.get("counts", {}).items()}
+            print(f"[stream] khoi phuc trang thai clock={state['clock']} "
+                  f"pending={state['pending']} counts={state['counts']}",
+                  flush=True)
+        except Exception as exc:
+            print(f"[stream] khong doc duoc stream_state.json: {exc}",
+                  flush=True)
+    lock = threading.RLock()
 
-    def write_snapshot(snapshot: DataFrame) -> None:
-        snapshot.write.mode("overwrite").parquet(
-            join_path(output, "reconciliation_snapshot"))
-        (snapshot.coalesce(1).write.mode("overwrite").option("header", True)
+    def save_state() -> None:
+        if "://" in output:
+            return
+        os.makedirs(output, exist_ok=True)
+        with open(state_file, "w", encoding="utf-8") as f:
+            json.dump({"clock": state["clock"].isoformat()
+                       if state["clock"] else None,
+                       "max_event": state["max_event"].isoformat()
+                       if state["max_event"] else None,
+                       "pending": state["pending"],
+                       "counts": state["counts"]}, f)
+
+    def write_snapshot(updated: DataFrame) -> None:
+        # Chỉ ghi đè các bucket bị ảnh hưởng (dynamic partition overwrite).
+        (updated.write.mode("overwrite").partitionBy("bucket")
+         .parquet(join_path(output, "reconciliation_snapshot")))
+        (updated.write.mode("overwrite").partitionBy("bucket")
+         .option("header", True)
          .csv(join_path(output, "dashboard_data", "stream_reconciliation")))
 
     def refresh(affected_ids: DataFrame, batch_id: int, rows_in: int,
@@ -99,25 +146,55 @@ def make_batch_handler(spark: SparkSession, state_path: str, output: str,
         snapshot_path = join_path(output, "reconciliation_snapshot")
         updated = reconcile_ids(spark, state_path, affected_ids,
                                 state["clock"]).persist()
+        # Trừ đóng góp cũ của các txn bị ảnh hưởng, cộng đóng góp mới:
+        # không tổng hợp lại toàn bộ snapshot.
+        buckets = [r["bucket"] for r in
+                   affected_ids.select("bucket").distinct().collect()]
         try:
-            existing = spark.read.parquet(snapshot_path)
-            kept = existing.join(F.broadcast(affected_ids), on="txn_id",
-                                 how="left_anti")
-            snapshot = kept.unionByName(updated).persist()
+            old_rows = (spark.read.parquet(snapshot_path)
+                        .filter(F.col("bucket").isin(buckets))
+                        .join(F.broadcast(affected_ids.select("txn_id")),
+                              on="txn_id", how="inner")
+                        .groupBy("issue_type")
+                        .agg(F.count("*").alias("count"),
+                             F.sum(F.when(F.col("recon_state") == "PENDING",
+                                          1).otherwise(0)).alias("pending"))
+                        .collect())
         except Exception:
-            snapshot = updated
-        write_snapshot(snapshot)
-        agg_rows = (snapshot.groupBy("issue_type")
+            old_rows = []
+        new_rows = (updated.groupBy("issue_type")
                     .agg(F.count("*").alias("count"),
                          F.sum(F.when(F.col("recon_state") == "PENDING", 1)
                                .otherwise(0)).alias("pending"))
                     .collect())
-        counts = {r["issue_type"]: r["count"] for r in agg_rows}
-        pending = int(sum(r["pending"] or 0 for r in agg_rows))
+        counts = dict(state["counts"])
+        pending = state["pending"]
+        for r in old_rows:
+            counts[r["issue_type"]] = counts.get(r["issue_type"], 0) - r["count"]
+            pending -= int(r["pending"] or 0)
+        for r in new_rows:
+            counts[r["issue_type"]] = counts.get(r["issue_type"], 0) + r["count"]
+            pending += int(r["pending"] or 0)
+        counts = {k: v for k, v in counts.items() if v > 0}
+        # Dynamic partition overwrite thay toàn bộ bucket, nên phải ghi lại
+        # cả các txn không bị ảnh hưởng trong cùng bucket.
+        try:
+            kept = (spark.read.parquet(snapshot_path)
+                    .filter(F.col("bucket").isin(buckets))
+                    .join(F.broadcast(affected_ids.select("txn_id")),
+                          on="txn_id", how="left_anti"))
+            bucket_snapshot = kept.unionByName(updated).persist()
+            bucket_snapshot.count()  # vật chất hóa trước khi ghi đè bucket
+        except Exception:
+            bucket_snapshot = updated
+        write_snapshot(bucket_snapshot)
+        bucket_snapshot.unpersist()
+        updated.unpersist()
+        state["counts"] = counts
         state["pending"] = pending
+        save_state()
         snapshot_rows = int(sum(counts.values()))
         affected = affected_ids.count()
-        snapshot.unpersist()
         processing_ms = round((time.time() - started) * 1000, 1)
         print(f"[stream] batch={batch_id} rows_in={rows_in} "
               f"affected_txn={affected} clock={state['clock']} "
@@ -140,18 +217,24 @@ def make_batch_handler(spark: SparkSession, state_path: str, output: str,
                                  dropped, snapshot_rows])
 
     def advance_clock(batch_id: int = -1) -> None:
+        with lock:
+            _advance_clock_locked(batch_id)
+
+    def _advance_clock_locked(batch_id: int = -1) -> None:
         """Tiến đồng hồ stream và chuyển PENDING hết hạn thành CONFIRMED.
 
         File stream không phát micro-batch rỗng khi không có file mới, nên
         main chạy một luồng nền gọi hàm này mỗi trigger_seconds."""
+        now_wall = time.time()
+        if clock_mode == "simulated":
+            step = dt.timedelta(minutes=clock_step_minutes)
+        else:  # realtime: tiến đúng thời gian thật đã trôi qua
+            step = dt.timedelta(seconds=now_wall - state["last_tick_wall"])
+        state["last_tick_wall"] = now_wall
         if state["clock"] is None or state["pending"] == 0:
-            # Không còn PENDING thì không quét snapshot, tránh tranh CPU
-            # với micro-batch đang xử lý.
-            if state["clock"] is not None:
-                state["clock"] += dt.timedelta(minutes=clock_step_minutes)
             return
         started = time.time()
-        state["clock"] += dt.timedelta(minutes=clock_step_minutes)
+        state["clock"] += step
         try:
             existing = spark.read.parquet(
                 join_path(output, "reconciliation_snapshot"))
@@ -162,7 +245,7 @@ def make_batch_handler(spark: SparkSession, state_path: str, output: str,
             & (F.unix_timestamp(F.lit(state["clock"].strftime(
                 "%Y-%m-%d %H:%M:%S")))
                - F.unix_timestamp("first_seen_ingest") >= 30 * 60))
-            .select("txn_id").distinct().persist())
+            .select("txn_id", "bucket").distinct().persist())
         if expired.rdd.isEmpty():
             print(f"[stream] clock_tick batch={batch_id} clock="
                   f"{state['clock']} pending_chua_het_han", flush=True)
@@ -185,32 +268,34 @@ def make_batch_handler(spark: SparkSession, state_path: str, output: str,
             switch_raw, "event_time", False, "switch")
         valid = (normalize_ledger(ledger_valid.drop("source"))
                  .unionByName(normalize_switch(switch_valid.drop("source")))
-                 .persist())
+                 .withColumn("bucket", bucket_col()).persist())
         # Watermark trước batch = max event_time đã thấy - 30 phút; bản tin
         # event_time cũ hơn watermark bị truy vấn cửa sổ loại (dropped).
         prev_watermark = (state["max_event"] - dt.timedelta(minutes=30)
                           if state["max_event"] else None)
+        dropped_expr = (F.sum(F.when(F.col("event_time")
+                                     < F.lit(prev_watermark), 1)
+                              .otherwise(0))
+                        if prev_watermark is not None else F.lit(0))
         stats = valid.agg(
             F.count("*").alias("valid_rows"),
             F.sum(F.when(F.unix_timestamp("ingest_time")
                          - F.unix_timestamp("event_time") > 30 * 60, 1)
                   .otherwise(0)).alias("late"),
+            dropped_expr.alias("dropped"),
             F.max("ingest_time").alias("max_ingest"),
             F.max("event_time").alias("max_event")).first()
         rows_in = batch_df.count()
         late = int(stats["late"] or 0)
-        dropped = 0
-        if prev_watermark is not None:
-            dropped = valid.filter(
-                F.col("event_time") < F.lit(prev_watermark)).count()
+        dropped = int(stats["dropped"] or 0)
         if stats["max_ingest"] and (state["clock"] is None
                                     or stats["max_ingest"] > state["clock"]):
             state["clock"] = stats["max_ingest"]
         if stats["max_event"] and (state["max_event"] is None
                                    or stats["max_event"] > state["max_event"]):
             state["max_event"] = stats["max_event"]
-        affected = valid.select("txn_id").distinct().persist()
-        valid.write.mode("append").parquet(state_path)
+        affected = valid.select("txn_id", "bucket").distinct().persist()
+        valid.write.mode("append").partitionBy("bucket").parquet(state_path)
         valid.unpersist()
         # PENDING hết hạn theo đồng hồ mới cũng được tính lại trong batch này.
         try:
@@ -221,7 +306,7 @@ def make_batch_handler(spark: SparkSession, state_path: str, output: str,
                 & (F.unix_timestamp(F.lit(state["clock"].strftime(
                     "%Y-%m-%d %H:%M:%S")))
                    - F.unix_timestamp("first_seen_ingest") >= 30 * 60))
-                .select("txn_id"))
+                .select("txn_id", "bucket"))
             affected = affected.union(expired).distinct().persist()
         except Exception:
             pass
@@ -247,9 +332,14 @@ def main() -> int:
                     help="CSV metrics từng micro-batch (benchmark streaming)")
     ap.add_argument("--trigger-seconds", type=int, default=10,
                     help="Chu kỳ micro-batch khi chạy thường trực")
+    ap.add_argument("--clock-mode", choices=["realtime", "simulated"],
+                    default="realtime",
+                    help="realtime: đồng hồ tiến theo thời gian thật; "
+                         "simulated: tiến nhanh cho demo/kiểm thử")
     ap.add_argument("--clock-step-minutes", type=float, default=10.0,
-                    help="Mỗi micro-batch rỗng tiến đồng hồ stream thêm "
-                         "bấy nhiêu phút để PENDING hết hạn chuyển CONFIRMED")
+                    help="Bước tiến đồng hồ mỗi chu kỳ khi clock-mode=simulated")
+    ap.add_argument("--max-files-per-trigger", type=int, default=5,
+                    help="Số file tối đa mỗi nguồn trong một micro-batch")
     ap.add_argument("--available-now", action="store_true",
                     help="Xử lý hết file hiện có rồi dừng (kiểm thử/demo)")
     args = ap.parse_args()
@@ -261,10 +351,11 @@ def main() -> int:
                         master=args.master, shuffle_partitions=4)
     spark.sparkContext.setLogLevel("WARN")
     ledger_stream = (spark.readStream.schema(LEDGER_SCHEMA)
-                     .option("header", True).option("maxFilesPerTrigger", 1)
+                     .option("header", True).option("maxFilesPerTrigger",
+                                              args.max_files_per_trigger)
                      .csv(args.ledger_input))
     switch_stream = (spark.readStream.schema(SWITCH_SCHEMA)
-                     .option("maxFilesPerTrigger", 1)
+                     .option("maxFilesPerTrigger", args.max_files_per_trigger)
                      .json(args.switch_input))
     combined = (normalize_ledger(ledger_stream)
                 .unionByName(normalize_switch(switch_stream))
@@ -293,7 +384,7 @@ def main() -> int:
     # muộn, xem docstring hai chính sách).
     handler = make_batch_handler(spark, state_path, args.output,
                                  args.metrics_output,
-                                 args.clock_step_minutes)
+                                 args.clock_step_minutes, args.clock_mode)
     if not args.available_now:
         def _clock_loop() -> None:
             while True:

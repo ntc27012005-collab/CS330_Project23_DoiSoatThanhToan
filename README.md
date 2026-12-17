@@ -114,3 +114,11 @@ Xem `results/kpi.json`, `results/benchmark.csv`, `results/benchmark_summary.json
 `results/test_results.txt` (18/18 test), `results/stream_benchmark.csv`, `results/cluster_evidence.txt`, `results/generator_rate_evidence.txt` và chương benchmark/đối chứng trong
 báo cáo. Benchmark S/M/L chạy thật trên `local[4]`; HDFS chạy thật
 pseudo-distributed 1 DataNode. Không phải số liệu sản xuất.
+
+
+Streaming tối ưu bucket: kho trạng thái và snapshot phân vùng theo bucket
+hash(txn_id) (16 bucket), mỗi micro-batch chỉ đọc/ghi bucket bị ảnh hưởng,
+số liệu tổng hợp giữ trong bộ nhớ và lưu `stream_state.json` để khôi phục
+clock/pending/counts sau khởi động lại. Đồng hồ mặc định `--clock-mode
+realtime` tiến theo thời gian thật; `--clock-mode simulated` chỉ dùng cho
+demo/kiểm thử. Benchmark streaming có cột `final_backlog_txn`.
