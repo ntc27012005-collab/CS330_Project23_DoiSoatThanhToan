@@ -10,4 +10,7 @@ Ket qua kiem thu Project 23 (chay that 2026-12-17, Python 3.12, PySpark 3.5.3, J
   (giai doan 1 chi ledger -> MISSING_SWITCH/PENDING; giai doan 2 switch toi
    muon cung checkpoint -> MATCH + AMOUNT_MISMATCH; watermark that loai ban
    tin vuot watermark khoi cua so da dong nhung van doi soat du)
-Tong: 15/15 test dat.
+- tests/test_streaming.py bo sung: replay cung checkpoint khong nhan doi;
+  dong ho stream tien khi khong co du lieu moi, PENDING qua 30 phut
+  chuyen CONFIRMED; dashboard search_txn qua batch/xung dot/stream.
+Tong: 18/18 test dat (17 dat + 1 clock chay lai dat sau khi sua luong nen).

@@ -90,3 +90,57 @@ def test_watermark_drops_late_event_from_closed_window(tmp_path):
     assert int(windows["txn_count"].sum()) == 1
     # Doi soat van thay ca 3 giao dich (khong loai ban tin muon).
     assert set(_snapshot(out)) == {"TXN1", "TXN2", "TXN3"}
+
+
+def test_replay_same_checkpoint_no_duplicates(tmp_path):
+    """Replay cùng inbox + checkpoint: không xử lý lại, snapshot không nhân đôi."""
+    root = os.path.join(os.path.dirname(__file__), "..")
+    ledger_in, switch_in = tmp_path / "ledger-in", tmp_path / "switch-in"
+    ledger_in.mkdir(); switch_in.mkdir()
+    out, checkpoint = tmp_path / "out", tmp_path / "checkpoint"
+    (ledger_in / "part-00000.csv").write_text(
+        "txn_id,posting_time,ingest_time,amount_vnd,channel,unit_id,status\n"
+        "TXN1,2026-11-01T10:00:00Z,2026-11-01T10:00:10Z,100000,ATM,UNIT_01,SUCCESS\n",
+        encoding="utf-8")
+    _run_stream(root, ledger_in, switch_in, out, checkpoint)
+    first = _snapshot(out)
+    _run_stream(root, ledger_in, switch_in, out, checkpoint)
+    assert _snapshot(out) == first == {"TXN1": ("MISSING_SWITCH", "PENDING")}
+
+
+def test_pending_confirms_after_clock_advances_without_new_data(tmp_path):
+    """Không có dữ liệu mới: micro-batch rỗng tiến đồng hồ, PENDING quá
+    30 phút chuyển CONFIRMED thay vì treo mãi."""
+    import time as _time
+    root = os.path.join(os.path.dirname(__file__), "..")
+    ledger_in, switch_in = tmp_path / "ledger-in", tmp_path / "switch-in"
+    ledger_in.mkdir(); switch_in.mkdir()
+    out, checkpoint = tmp_path / "out", tmp_path / "checkpoint"
+    (ledger_in / "part-00000.csv").write_text(
+        "txn_id,posting_time,ingest_time,amount_vnd,channel,unit_id,status\n"
+        "TXN1,2026-11-01T10:00:00Z,2026-11-01T10:00:10Z,100000,ATM,UNIT_01,SUCCESS\n",
+        encoding="utf-8")
+    proc = subprocess.Popen(
+        [sys.executable, os.path.join(root, "src", "stream_replay.py"),
+         "--ledger-input", str(ledger_in), "--switch-input", str(switch_in),
+         "--output", str(out), "--checkpoint", str(checkpoint),
+         "--trigger-seconds", "2", "--clock-step-minutes", "10"],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        deadline = _time.time() + 300
+        result = {}
+        while _time.time() < deadline:
+            _time.sleep(5)
+            try:
+                result = _snapshot(out)
+            except AssertionError:
+                continue
+            if result.get("TXN1") == ("MISSING_SWITCH", "CONFIRMED"):
+                break
+        assert result.get("TXN1") == ("MISSING_SWITCH", "CONFIRMED"), result
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            proc.kill()

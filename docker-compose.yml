@@ -1,7 +1,7 @@
 # Cụm mô phỏng phân tán: HDFS (1 NameNode + 2 DataNode) + Spark standalone
 # (1 master + 2 worker) + Streamlit dashboard.
-# HDFS thật đã kiểm chứng pseudo-distributed (1 NameNode + 1 DataNode,
-# xem results/hdfs_evidence.txt). Compose này mở rộng lên 1 NameNode +
+# HDFS thật đã kiểm chứng: 1 NameNode + 2 DataNode đa tiến trình +
+# Spark 2 executor (results/cluster_evidence.txt). Compose mở rộng lên
 # 2 DataNode + Spark standalone; chạy scripts/run_hdfs_demo.sh để demo
 # đọc/ghi hdfs://namenode:9000 trong mạng compose.
 services:
@@ -14,6 +14,11 @@ services:
     ports:
       - "9870:9870"
       - "9000:9000"
+    healthcheck:
+      test: ["CMD-SHELL", "hdfs dfsadmin -report | grep -q 'Live datanodes'"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
     volumes:
       - namenode-data:/opt/hadoop/data/namenode
       - ./configs/hadoop/core-site.xml:/opt/hadoop/etc/hadoop/core-site.xml:ro
@@ -39,7 +44,7 @@ services:
   spark-master:
     image: apache/spark:3.5.3
     hostname: spark-master
-    command: ["/opt/spark/sbin/start-master.sh", "-h", "spark-master"]
+    command: ["sh", "-c", "/opt/spark/sbin/start-master.sh -h spark-master && tail -F /opt/spark/logs/*master*.out"]
     ports:
       - "8080:8080"
       - "7077:7077"
@@ -48,16 +53,14 @@ services:
   spark-worker1:
     image: apache/spark:3.5.3
     hostname: spark-worker1
-    command: ["/opt/spark/sbin/start-worker.sh", "spark://spark-master:7077",
-              "-c", "2", "-m", "2g"]
+    command: ["sh", "-c", "/opt/spark/sbin/start-worker.sh spark://spark-master:7077 -c 2 -m 2g && tail -F /opt/spark/logs/*worker*.out"]
     depends_on: [spark-master]
     volumes:
       - ./:/app
   spark-worker2:
     image: apache/spark:3.5.3
     hostname: spark-worker2
-    command: ["/opt/spark/sbin/start-worker.sh", "spark://spark-master:7077",
-              "-c", "2", "-m", "2g"]
+    command: ["sh", "-c", "/opt/spark/sbin/start-worker.sh spark://spark-master:7077 -c 2 -m 2g && tail -F /opt/spark/logs/*worker*.out"]
     depends_on: [spark-master]
     volumes:
       - ./:/app

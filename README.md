@@ -16,8 +16,8 @@ Dữ liệu hoàn toàn mô phỏng VND, không chứa thông tin cá nhân hay 
 | F03 | Thiếu tạm thời (PENDING, <30 phút từ bản tin đầu tiên) vs thiếu đã xác nhận (CONFIRMED) theo mốc `--as-of` | `src/reconcile.py: classify` |
 | F04 | Báo cáo theo ngày/kênh/đơn vị, tổng SUCCESS từng nguồn và chênh lệch, drill-down ngoại lệ | `src/reconcile.py: summaries` |
 | F05 | Dashboard ngoại lệ + kết quả cuối ngày, bộ lọc, trạng thái NEW/REVIEWED mô phỏng | `dashboard/app.py` (Streamlit) |
-| — | Đối soát gần thời gian thực hai nguồn + cửa sổ stateful watermark thật, checkpoint, kho trạng thái, PENDING cập nhật khi dữ liệu muộn tới | `src/stream_replay.py` |
-| — | Benchmark streaming 100/1.000 txn/s: throughput, p95, backlog | `src/benchmark_stream.py` |
+| — | Đối soát streaming tăng dần hai nguồn (chỉ tính lại txn bị ảnh hưởng/PENDING hết hạn) + cửa sổ stateful watermark thật, checkpoint/replay không nhân đôi, đồng hồ stream tiến khi không có dữ liệu mới để PENDING quá 30 phút chuyển CONFIRMED | `src/stream_replay.py` |
+| — | Benchmark streaming 100/1.000 txn/s: throughput đầu-cuối + ổn định, p95, backlog, late, dropped_window | `src/benchmark_stream.py` |
 | — | Cụm đa tiến trình HDFS 2 DataNode + Spark 2 executor | `scripts/run_cluster_demo.sh` |
 
 ## Cấu trúc thư mục
@@ -28,7 +28,7 @@ src/reconcile.py             Pipeline Spark F01–F04 + đối chứng ground tr
 src/stream_replay.py         Streaming đối soát 2 nguồn (watermark + checkpoint + kho trạng thái)
 src/benchmark.py             Benchmark S/M/L 3 lần + tối ưu phân vùng Parquet
 dashboard/app.py             Dashboard Streamlit (F05)
-tests/                       15 test: đáp án tay, NULL/biên 30 phút, pipeline, dashboard, streaming 2 giai đoạn
+tests/                       18 test: đáp án tay, NULL/biên 30 phút, pipeline, dashboard, streaming 2 giai đoạn
 configs/config.yaml          Cấu hình cố định phiên bản/tỷ lệ lỗi
 data/sample/raw/             Dữ liệu mẫu 10.000 giao dịch + manifest + ground truth
 results/                     KPI, benchmark CSV, biểu đồ, kết quả test
@@ -111,6 +111,6 @@ python -m pytest tests/ -q
 
 Xem `results/kpi.json`, `results/benchmark.csv`, `results/benchmark_summary.json`,
 `results/hdfs_evidence.txt`, `results/stream_evidence.txt`,
-`results/test_results.txt` (15/15 test), `results/stream_benchmark.csv`, `results/cluster_evidence.txt`, `results/generator_rate_evidence.txt` và chương benchmark/đối chứng trong
+`results/test_results.txt` (18/18 test), `results/stream_benchmark.csv`, `results/cluster_evidence.txt`, `results/generator_rate_evidence.txt` và chương benchmark/đối chứng trong
 báo cáo. Benchmark S/M/L chạy thật trên `local[4]`; HDFS chạy thật
 pseudo-distributed 1 DataNode. Không phải số liệu sản xuất.

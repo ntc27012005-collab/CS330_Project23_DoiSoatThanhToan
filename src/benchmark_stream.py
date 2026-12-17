@@ -89,6 +89,21 @@ def run_rate(rate: int, n: int, chunk: int, workdir: str) -> dict:
     # Batch 0 gồm khởi tạo Spark/JVM nên tách riêng làm warmup, không tính p95.
     warmup_ms = float(metric_rows[0]["processing_ms"]) if metric_rows else 0
     processing = sorted(float(r["processing_ms"]) for r in metric_rows[1:])
+    late_total = sum(int(r.get("late_beyond_watermark") or 0)
+                     for r in metric_rows)
+    dropped_total = sum(int(r.get("dropped_window") or 0)
+                        for r in metric_rows)
+    affected_total = sum(int(r.get("affected_txn") or 0)
+                         for r in metric_rows)
+    # Throughput ổn định: bỏ batch warmup, tính từ timestamp batch 1 tới
+    # batch cuối theo số giao dịch snapshot tăng thêm trong khoảng đó.
+    steady_tps = 0.0
+    if len(metric_rows) > 2 and "timestamp_epoch" in metric_rows[0]:
+        t1 = float(metric_rows[1]["timestamp_epoch"])
+        t2 = float(metric_rows[-1]["timestamp_epoch"])
+        done = (int(metric_rows[-1]["snapshot_rows"])
+                - int(metric_rows[1]["snapshot_rows"]))
+        steady_tps = round(done / (t2 - t1), 1) if t2 > t1 else 0.0
     p95 = (processing[min(len(processing) - 1,
                           int(0.95 * len(processing)))]
            if processing else 0.0)
@@ -107,6 +122,10 @@ def run_rate(rate: int, n: int, chunk: int, workdir: str) -> dict:
         "p95_processing_ms": round(p95, 1),
         "max_backlog_txn": max_backlog,
         "snapshot_rows_final": snapshot_rows(metrics),
+        "late_beyond_watermark_total": late_total,
+        "dropped_window_total": dropped_total,
+        "affected_txn_total": affected_total,
+        "steady_state_throughput_txn_per_sec": steady_tps,
     }
 
 

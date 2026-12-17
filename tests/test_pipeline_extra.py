@@ -13,7 +13,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "dashboard"))
 from reconcile import (duplicate_conflict_detail, reconcile, release,  # noqa: E402
                        split_valid_quarantine, summaries)
 from filters import (filter_exceptions, issue_counts, paginate,  # noqa: E402
-                     stream_summary)
+                     search_txn, stream_summary)
 from test_reconcile import L, S, ledger_df, run_classify, spark, switch_df  # noqa: E402,F401
 
 
@@ -153,3 +153,14 @@ def test_dashboard_filters_sync_and_pagination():
         "recon_state": ["CONFIRMED", "PENDING"]}))
     assert summary == {"total": 2, "pending": 1,
                        "by_issue": {"MATCH": 1, "MISSING_SWITCH": 1}}
+
+
+def test_dashboard_search_txn_across_sources():
+    exceptions = pd.DataFrame({"txn_id": ["TXN001", "TXN002"]})
+    conflicts = pd.DataFrame({"txn_id": ["TXN001", "TXN001"]})
+    stream = pd.DataFrame({"txn_id": ["TXN001", "TXN003"]})
+    found = search_txn("txn001", exceptions, conflicts, stream)
+    assert len(found["exceptions"]) == 1
+    assert len(found["conflicts"]) == 2
+    assert len(found["stream"]) == 1
+    assert search_txn("", exceptions, conflicts, stream)["stream"].empty

@@ -1,0 +1,48 @@
+{
+  "spark_startup_s": 15.03,
+  "machine": "x86_64 cpu=4 python=3.12.3",
+  "query": "recon_date=2026-11-15 AND channel=MOBILE_BANKING",
+  "optimization_result_equal": true,
+  "summary": {
+    "after_partitioned_by_date": {
+      "median_runtime_s": 0.539,
+      "runs_s": [
+        1.21,
+        0.539,
+        0.423
+      ]
+    },
+    "before_unpartitioned": {
+      "median_runtime_s": 1.182,
+      "runs_s": [
+        3.155,
+        1.182,
+        0.533
+      ]
+    },
+    "reconcile_L": {
+      "median_runtime_s": 243.386,
+      "runs_s": [
+        243.386,
+        245.678,
+        240.756
+      ]
+    },
+    "reconcile_M": {
+      "median_runtime_s": 121.09,
+      "runs_s": [
+        121.09,
+        123.299,
+        120.159
+      ]
+    },
+    "reconcile_S": {
+      "median_runtime_s": 31.894,
+      "runs_s": [
+        61.214,
+        31.894,
+        29.955
+      ]
+    }
+  }
+}

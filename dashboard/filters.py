@@ -59,3 +59,18 @@ def stream_summary(stream_df: pd.DataFrame) -> dict:
         "by_issue": {str(k): int(v) for k, v in
                      stream_df["issue_type"].value_counts().items()},
     }
+
+
+def search_txn(query: str, exceptions: pd.DataFrame,
+               conflicts: pd.DataFrame, stream_df: pd.DataFrame) -> dict:
+    """Theo dõi một giao dịch qua batch, xung đột và snapshot streaming."""
+    q = (query or "").strip().lower()
+    out = {}
+    for name, df in [("exceptions", exceptions), ("conflicts", conflicts),
+                     ("stream", stream_df)]:
+        if df is None or df.empty or "txn_id" not in df.columns or not q:
+            out[name] = df.iloc[0:0] if df is not None else pd.DataFrame()
+        else:
+            out[name] = df[df["txn_id"].astype(str).str.lower()
+                           .str.contains(q, regex=False)]
+    return out

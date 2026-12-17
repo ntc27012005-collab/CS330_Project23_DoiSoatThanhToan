@@ -16,7 +16,7 @@ import streamlit as st
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from filters import (filter_daily, filter_exceptions, issue_counts, paginate,
-                     stream_summary)
+                     search_txn, stream_summary)
 
 
 def read_one(data_dir: str, name: str) -> pd.DataFrame:
@@ -70,6 +70,10 @@ def main() -> None:
         kinds_all = (sorted(exceptions["issue_type"].unique())
                      if not exceptions.empty else [])
         kinds = st.multiselect("Loại ngoại lệ", kinds_all, default=kinds_all)
+        st.header("Tự động cập nhật")
+        auto_refresh = st.toggle("Tự làm mới streaming", value=True)
+        refresh_seconds = st.selectbox("Chu kỳ làm mới (giây)",
+                                       [5, 10, 30, 60], index=1)
     view = filter_daily(daily, channels, units, date_range)
     ex = filter_exceptions(exceptions, channels, units, date_range, kinds)
 
@@ -132,20 +136,40 @@ def main() -> None:
                    "cả hai nguồn, không chỉ bản đại diện).")
         st.dataframe(conf_view.head(500), use_container_width=True)
 
-    st.subheader("Đối soát streaming gần thời gian thực")
-    if st.button("Làm mới dữ liệu streaming"):
-        st.rerun()
+    st.subheader("Theo dõi giao dịch theo txn_id")
+    txn_track = st.text_input("Nhập txn_id (một phần cũng được)", "")
     stream_df = read_one(stream_dir, "stream_reconciliation")
-    summary = stream_summary(stream_df)
-    if summary["total"] == 0:
-        st.info("Chưa có snapshot streaming. Chạy src/stream_replay.py rồi "
-                "bấm Làm mới.")
-    else:
+    if txn_track:
+        found = search_txn(txn_track, exceptions, conflicts, stream_df)
+        for label, key in [("Ngoại lệ batch", "exceptions"),
+                           ("Bản ghi xung đột", "conflicts"),
+                           ("Snapshot streaming", "stream")]:
+            st.caption(f"{label}: {len(found[key]):,} dòng")
+            if not found[key].empty:
+                st.dataframe(found[key].head(100), use_container_width=True)
+
+    st.subheader("Đối soát streaming gần thời gian thực")
+
+    def render_stream() -> None:
+        df = read_one(stream_dir, "stream_reconciliation")
+        summary = stream_summary(df)
+        if summary["total"] == 0:
+            st.info("Chưa có snapshot streaming. Chạy src/stream_replay.py "
+                    "rồi chờ tự làm mới.")
+            return
         s1, s2 = st.columns(2)
         s1.metric("Giao dịch đã thấy (stream)", f"{summary['total']:,}")
         s2.metric("Đang PENDING chờ phía còn lại", f"{summary['pending']:,}")
         st.bar_chart(pd.Series(summary["by_issue"], name="txn_count"))
-        st.dataframe(stream_df.head(500), use_container_width=True)
+        st.dataframe(df.head(500), use_container_width=True)
+
+    if auto_refresh:
+        # Fragment tự chạy lại theo chu kỳ, không reload toàn trang/bộ lọc.
+        st.fragment(run_every=f"{refresh_seconds}s")(render_stream)()
+    else:
+        if st.button("Làm mới dữ liệu streaming"):
+            st.rerun()
+        render_stream()
 
 
 if __name__ == "__main__":
